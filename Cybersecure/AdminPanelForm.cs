@@ -2,11 +2,11 @@
 using System;
 using System.Data;
 using System.Data.SqlClient;
+using System.Drawing;
 using System.Windows.Forms;
 
 namespace Cybersecure
 {
-    // Globalny filtr aktywności monitorujący mysz i klawiaturę w całym oknie
     public class ActivityFilter : IMessageFilter
     {
         public event Action OnUserActivity;
@@ -31,17 +31,77 @@ namespace Cybersecure
 
 
         private System.Windows.Forms.Timer inactivityTimer;
-        private int sessionTimeoutMinutes = 15; // Domyślnie
+        private int sessionTimeoutMinutes = 15;
         private int idleSecondsCounter = 0;
         private ActivityFilter _activityFilter;
+        private readonly TextBox txtMaxAttempts = new TextBox();
 
         public AdminPanelForm()
         {
             InitializeComponent();
+            initSecurityControls();
             LoadRolesIntoComboBox();
             LoadUsers();
             LoadSystemSettings();
-            InitInactivityTimer(); 
+            InitInactivityTimer();
+        }
+
+        private void initSecurityControls()
+        {
+            var lblMaxAttempts = new Label
+            {
+                Text = "Limit błędnych logowań:",
+                AutoSize = true,
+                Location = new Point(txtSessionTimeout.Left, txtSessionTimeout.Bottom + 8)
+            };
+            groupBoxSettings.Controls.Add(lblMaxAttempts);
+
+            txtMaxAttempts.Location = new Point(txtSessionTimeout.Left, lblMaxAttempts.Top + 20);
+            txtMaxAttempts.Width = txtSessionTimeout.Width;
+            groupBoxSettings.Controls.Add(txtMaxAttempts);
+
+            btnSaveSettings.Top = txtMaxAttempts.Bottom + 10;
+            groupBoxSettings.Height = btnSaveSettings.Bottom + 10;
+
+            var btnEvents = new Button
+            {
+                Text = "Dziennik zdarzeń",
+                Location = new Point(groupBoxSettings.Left, groupBoxSettings.Bottom + 8),
+                Size = new Size(groupBoxSettings.Width, btnLogout.Height)
+            };
+            btnEvents.Click += btnEvents_Click;
+            Controls.Add(btnEvents);
+
+            ClientSize = new Size(ClientSize.Width, Math.Max(ClientSize.Height, btnEvents.Bottom + 10));
+        }
+
+        private void btnEvents_Click(object sender, EventArgs e)
+        {
+            try
+            {
+                var table = new DataTable();
+                using (SqlDataAdapter adapter = new SqlDataAdapter("SELECT EventDate, EventType, Username FROM [SecurityEvents] ORDER BY Id DESC", connectionString))
+                {
+                    adapter.Fill(table);
+                }
+
+                using (var form = new Form { Text = "Dziennik zdarzeń", Size = new Size(600, 400), StartPosition = FormStartPosition.CenterParent })
+                {
+                    form.Controls.Add(new DataGridView
+                    {
+                        Dock = DockStyle.Fill,
+                        ReadOnly = true,
+                        AllowUserToAddRows = false,
+                        AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
+                        DataSource = table
+                    });
+                    form.ShowDialog(this);
+                }
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("Błąd ładowania dziennika: " + ex.Message, "Błąd", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
         }
 
         private void InitInactivityTimer()
@@ -62,7 +122,7 @@ namespace Cybersecure
                     }
                 }
             }
-            catch { /* Użyj domyślnego w razie błędu */ }
+            catch { }
 
             inactivityTimer = new System.Windows.Forms.Timer();
             inactivityTimer.Interval = 1000;
@@ -121,7 +181,7 @@ namespace Cybersecure
 
                             cmbRole.DataSource = dt;
                             cmbRole.DisplayMember = "RoleName";
-                            cmbRole.ValueMember = "Id";      
+                            cmbRole.ValueMember = "Id";
                         }
                     }
                 }
@@ -139,7 +199,7 @@ namespace Cybersecure
                 using (SqlConnection conn = new SqlConnection(connectionString))
                 {
                     conn.Open();
-                    string query = @"SELECT u.Id, u.Username, r.RoleName AS Role, u.IsBlocked, u.IsFirstLogin, u.TempPasswordExpiry, u.PasswordNeverExpires 
+                    string query = @"SELECT u.Id, u.Username, r.RoleName AS Role, u.IsBlocked, u.IsFirstLogin, u.TempPasswordExpiry, u.PasswordNeverExpires, u.FailedAttempts, u.LockoutEnd 
                                    FROM [Users] u 
                                    JOIN [Roles] r ON u.RoleId = r.Id";
 
@@ -164,7 +224,7 @@ namespace Cybersecure
                 using (SqlConnection conn = new SqlConnection(connectionString))
                 {
                     conn.Open();
-                    string query = "SELECT PolicyEnabled, RequireLevenshtein, ExpiryDays, SessionTimeoutMinutes FROM [SystemSettings] WHERE Id = 1";
+                    string query = "SELECT PolicyEnabled, RequireLevenshtein, ExpiryDays, SessionTimeoutMinutes, MaxLoginAttempts FROM [SystemSettings] WHERE Id = 1";
                     using (SqlCommand cmd = new SqlCommand(query, conn))
                     {
                         using (var reader = cmd.ExecuteReader())
@@ -175,6 +235,7 @@ namespace Cybersecure
                                 chkRequireLevenshtein.Checked = reader.GetBoolean(1);
                                 txtExpiryDays.Text = reader.GetInt32(2).ToString();
                                 txtSessionTimeout.Text = reader.GetInt32(3).ToString();
+                                txtMaxAttempts.Text = reader.GetInt32(4).ToString();
                             }
                         }
                     }
@@ -294,7 +355,7 @@ namespace Cybersecure
                 using (SqlConnection conn = new SqlConnection(connectionString))
                 {
                     conn.Open();
-                    string query = "UPDATE [Users] SET IsBlocked = @blocked WHERE Id = @id";
+                    string query = "UPDATE [Users] SET IsBlocked = @blocked, FailedAttempts = 0, LockoutEnd = NULL WHERE Id = @id";
                     using (SqlCommand cmd = new SqlCommand(query, conn))
                     {
                         cmd.Parameters.AddWithValue("@blocked", newBlockedState);
@@ -349,6 +410,12 @@ namespace Cybersecure
                 return;
             }
 
+            if (!int.TryParse(txtMaxAttempts.Text, out int maxAttempts) || maxAttempts < 1)
+            {
+                MessageBox.Show("Limit błędnych logowań musi być liczbą większą od zera!", "Błąd", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
             try
             {
                 using (SqlConnection conn = new SqlConnection(connectionString))
@@ -358,7 +425,8 @@ namespace Cybersecure
                                    SET PolicyEnabled = @policy, 
                                        RequireLevenshtein = @levenshtein, 
                                        ExpiryDays = @expiry, 
-                                       SessionTimeoutMinutes = @timeout 
+                                       SessionTimeoutMinutes = @timeout,
+                                       MaxLoginAttempts = @maxAttempts
                                    WHERE Id = 1";
 
                     using (SqlCommand cmd = new SqlCommand(query, conn))
@@ -367,6 +435,7 @@ namespace Cybersecure
                         cmd.Parameters.AddWithValue("@levenshtein", chkRequireLevenshtein.Checked);
                         cmd.Parameters.AddWithValue("@expiry", expiryDays);
                         cmd.Parameters.AddWithValue("@timeout", sessionTimeout);
+                        cmd.Parameters.AddWithValue("@maxAttempts", maxAttempts);
                         cmd.ExecuteNonQuery();
                     }
                 }
@@ -386,7 +455,7 @@ namespace Cybersecure
             var confirm = MessageBox.Show("Czy na pewno chcesz się wylogować?", "Wylogowanie", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
             if (confirm == DialogResult.Yes)
             {
-                this.DialogResult = DialogResult.Retry; 
+                this.DialogResult = DialogResult.Retry;
                 this.Close();
             }
         }

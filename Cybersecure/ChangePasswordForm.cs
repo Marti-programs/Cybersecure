@@ -16,6 +16,8 @@ namespace Cybersecure
     {
         private readonly int _userId;
         private string connectionString = @"Server=(localdb)\mssqllocaldb;Database=Cybersecure;Trusted_Connection=True;";
+        private readonly Button btnRecaptcha = new Button();
+        private string recaptchaToken = string.Empty;
 
         public ChangePasswordForm(int userId)
         {
@@ -25,9 +27,43 @@ namespace Cybersecure
             txtOldPassword.UseSystemPasswordChar = true;
             txtNewPassword.UseSystemPasswordChar = true;
             txtConfirmPassword.UseSystemPasswordChar = true;
+            initRecaptcha();
         }
 
-        private void btnSave_Click(object sender, EventArgs e)
+        private void initRecaptcha()
+        {
+            btnRecaptcha.Location = new Point(btnSave.Left, btnSave.Top);
+            btnRecaptcha.Size = btnSave.Size;
+            btnRecaptcha.Text = "Zweryfikuj reCAPTCHA";
+            btnRecaptcha.TabIndex = 7;
+            btnRecaptcha.Click += btnRecaptcha_Click;
+
+            int shift = btnSave.Height + 8;
+            btnSave.Top += shift;
+            ClientSize = new Size(ClientSize.Width, ClientSize.Height + shift);
+            Controls.Add(btnRecaptcha);
+        }
+
+        private async void btnRecaptcha_Click(object sender, EventArgs e)
+        {
+            btnRecaptcha.Enabled = false;
+            btnRecaptcha.Text = "Oczekiwanie na przeglądarkę...";
+
+            try
+            {
+                recaptchaToken = await protectionService.getRecaptchaToken();
+            }
+            catch (Exception ex)
+            {
+                lblError.Text = "Błąd reCAPTCHA: " + ex.Message;
+            }
+
+            bool hasToken = recaptchaToken != string.Empty;
+            btnRecaptcha.Enabled = !hasToken;
+            btnRecaptcha.Text = hasToken ? "reCAPTCHA rozwiązana" : "Zweryfikuj reCAPTCHA";
+        }
+
+        private async void btnSave_Click(object sender, EventArgs e)
         {
             string oldPassword = txtOldPassword.Text;
             string newPassword = txtNewPassword.Text;
@@ -56,8 +92,21 @@ namespace Cybersecure
                 return;
             }
 
+            btnSave.Enabled = false;
+
             try
             {
+                string token = recaptchaToken;
+                recaptchaToken = string.Empty;
+                btnRecaptcha.Enabled = true;
+                btnRecaptcha.Text = "Zweryfikuj reCAPTCHA";
+
+                if (!await protectionService.verifyRecaptchaToken(token))
+                {
+                    lblError.Text = "Brak poprawnego tokenu reCAPTCHA.";
+                    return;
+                }
+
                 using (SqlConnection conn = new SqlConnection(connectionString))
                 {
                     conn.Open();
@@ -138,6 +187,10 @@ namespace Cybersecure
             catch (Exception ex)
             {
                 MessageBox.Show("Błąd podczas zapisu nowego hasła: " + ex.Message, "Błąd", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                btnSave.Enabled = true;
             }
         }
     }

@@ -12,6 +12,16 @@ namespace Cybersecure
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
+            try
+            {
+                protectionService.initDatabase();
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("Błąd przygotowania bazy danych: " + ex.Message, "Błąd", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+
             bool logoutRequested = true;
 
             while (logoutRequested)
@@ -33,7 +43,7 @@ namespace Cybersecure
                             {
                                 if (changePasswordForm.ShowDialog() != DialogResult.OK)
                                 {
-                                    return; 
+                                    return;
                                 }
                             }
                         }
