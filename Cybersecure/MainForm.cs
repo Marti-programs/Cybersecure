@@ -5,7 +5,6 @@ using System.Windows.Forms;
 
 namespace Cybersecure
 {
-    // Globalny filtr aktywności monitorujący mysz i klawiaturę w całym oknie
     public class MainFormActivityFilter : IMessageFilter
     {
         public event Action OnUserActivity;
@@ -37,7 +36,7 @@ namespace Cybersecure
         {
             InitializeComponent();
             PokazNapisZalogowano();
-            InitInactivityTimer(); 
+            InitInactivityTimer();
         }
 
         private void InitInactivityTimer()
@@ -58,10 +57,10 @@ namespace Cybersecure
                     }
                 }
             }
-            catch { /* Użyj domyślnego czasu w razie problemów z bazą */ }
+            catch { }
 
             inactivityTimer = new System.Windows.Forms.Timer();
-            inactivityTimer.Interval = 1000; 
+            inactivityTimer.Interval = 1000;
             inactivityTimer.Tick += InactivityTimer_Tick;
             inactivityTimer.Start();
 
@@ -72,6 +71,7 @@ namespace Cybersecure
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
+            inactivityTimer.Dispose();
             if (_activityFilter != null)
             {
                 Application.RemoveMessageFilter(_activityFilter);
@@ -123,7 +123,7 @@ namespace Cybersecure
             var confirm = MessageBox.Show("Czy na pewno chcesz się wylogować?", "Wylogowanie", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
             if (confirm == DialogResult.Yes)
             {
-                this.DialogResult = DialogResult.Retry; 
+                this.DialogResult = DialogResult.Retry;
                 this.Close();
             }
         }

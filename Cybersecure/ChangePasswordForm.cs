@@ -77,6 +77,7 @@ namespace Cybersecure
 
             if (newPassword != confirmPassword)
             {
+                auditService.log(auditService.currentUser, "zmianaHasla", "Podane nowe hasła nie są identyczne", false);
                 lblError.Text = "Podane nowe hasła nie są identyczne.";
                 txtConfirmPassword.Clear();
                 txtConfirmPassword.Focus();
@@ -85,6 +86,7 @@ namespace Cybersecure
 
             if (newPassword == oldPassword)
             {
+                auditService.log(auditService.currentUser, "zmianaHasla", "Nowe hasło jest takie samo jak stare", false);
                 lblError.Text = "Nowe hasło musi się różnić od starego hasła.";
                 txtNewPassword.Clear();
                 txtConfirmPassword.Clear();
@@ -103,6 +105,7 @@ namespace Cybersecure
 
                 if (!await protectionService.verifyRecaptchaToken(token))
                 {
+                    auditService.log(auditService.currentUser, "zmianaHasla", "Brak poprawnego tokenu reCAPTCHA", false);
                     lblError.Text = "Brak poprawnego tokenu reCAPTCHA.";
                     return;
                 }
@@ -134,6 +137,7 @@ namespace Cybersecure
 
                     if (!SecurityService.VerifyPassword(oldPassword, storedHash, storedSalt))
                     {
+                        auditService.log(auditService.currentUser, "zmianaHasla", "Niepoprawne stare hasło", false);
                         lblError.Text = "Stare hasło jest niepoprawne!";
                         txtOldPassword.Clear();
                         txtOldPassword.Focus();
@@ -156,6 +160,7 @@ namespace Cybersecure
 
                     if (!isValid)
                     {
+                        auditService.log(auditService.currentUser, "zmianaHasla", "Naruszenie polityki haseł: " + errorMessage, false);
                         lblError.Text = errorMessage;
                         return;
                     }
@@ -180,12 +185,15 @@ namespace Cybersecure
                     }
                 }
 
+                auditService.log(auditService.currentUser, "zmianaHasla", "Hasło zostało zmienione", true);
+
                 MessageBox.Show("Hasło zostało pomyślnie zmienione.", "Sukces", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 this.DialogResult = DialogResult.OK;
                 this.Close();
             }
             catch (Exception ex)
             {
+                auditService.log(auditService.currentUser, "zmianaHasla", "Błąd zapisu nowego hasła: " + ex.Message, false);
                 MessageBox.Show("Błąd podczas zapisu nowego hasła: " + ex.Message, "Błąd", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             finally

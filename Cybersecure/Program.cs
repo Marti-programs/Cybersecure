@@ -43,6 +43,7 @@ namespace Cybersecure
                             {
                                 if (changePasswordForm.ShowDialog() != DialogResult.OK)
                                 {
+                                    auditService.log(auditService.currentUser, "wylogowanie", "Przerwano wymaganą zmianę hasła", true);
                                     return;
                                 }
                             }
@@ -50,12 +51,29 @@ namespace Cybersecure
 
                         bool isAdmin = !string.IsNullOrEmpty(permissions) &&
                                        permissions.IndexOf("admin", StringComparison.OrdinalIgnoreCase) >= 0;
+                        bool isAuditor = !string.IsNullOrEmpty(permissions) &&
+                                         permissions.IndexOf("audit", StringComparison.OrdinalIgnoreCase) >= 0;
 
-                        Form mainForm = isAdmin ? (Form)new AdminPanelForm() : new MainForm();
+                        Form mainForm;
+                        if (isAdmin)
+                        {
+                            mainForm = new AdminPanelForm();
+                        }
+                        else if (isAuditor)
+                        {
+                            mainForm = new AuditLogForm(false);
+                        }
+                        else
+                        {
+                            mainForm = new MainForm();
+                        }
 
                         Application.Run(mainForm);
 
-                        if (mainForm.DialogResult == DialogResult.Retry)
+                        bool isLogout = mainForm.DialogResult == DialogResult.Retry;
+                        auditService.log(auditService.currentUser, "wylogowanie", isLogout ? "Wylogowanie użytkownika lub wygaśnięcie sesji" : "Zamknięcie aplikacji", true);
+
+                        if (isLogout)
                         {
                             logoutRequested = true;
                         }

@@ -3,6 +3,7 @@ using System;
 using System.Data;
 using System.Data.SqlClient;
 using System.Drawing;
+using System.Linq;
 using System.Windows.Forms;
 
 namespace Cybersecure
@@ -35,6 +36,10 @@ namespace Cybersecure
         private int idleSecondsCounter = 0;
         private ActivityFilter _activityFilter;
         private readonly TextBox txtMaxAttempts = new TextBox();
+        private readonly Label lblAlerts = new Label();
+        private readonly ListBox lstAlerts = new ListBox();
+        private readonly System.Windows.Forms.Timer alertTimer = new System.Windows.Forms.Timer { Interval = 5000 };
+        private string savedSettings = string.Empty;
 
         public AdminPanelForm()
         {
@@ -44,6 +49,9 @@ namespace Cybersecure
             LoadUsers();
             LoadSystemSettings();
             InitInactivityTimer();
+            loadAlerts();
+            alertTimer.Tick += (s, e) => loadAlerts();
+            alertTimer.Start();
         }
 
         private void initSecurityControls()
@@ -72,36 +80,84 @@ namespace Cybersecure
             btnEvents.Click += btnEvents_Click;
             Controls.Add(btnEvents);
 
-            ClientSize = new Size(ClientSize.Width, Math.Max(ClientSize.Height, btnEvents.Bottom + 10));
+            var btnChangeRole = new Button
+            {
+                Text = "Zmień rolę",
+                Location = new Point(btnDeleteUser.Right + 6, btnDeleteUser.Top),
+                Size = btnDeleteUser.Size
+            };
+            btnChangeRole.Click += btnChangeRole_Click;
+            Controls.Add(btnChangeRole);
+
+            lblAlerts.AutoSize = true;
+            lblAlerts.Location = new Point(dgvUsers.Left, btnLogout.Bottom + 10);
+            Controls.Add(lblAlerts);
+
+            lstAlerts.Location = new Point(dgvUsers.Left, btnLogout.Bottom + 32);
+            lstAlerts.Size = new Size(dgvUsers.Width, 110);
+            lstAlerts.HorizontalScrollbar = true;
+            lstAlerts.ForeColor = Color.DarkRed;
+            Controls.Add(lstAlerts);
+
+            ClientSize = new Size(ClientSize.Width, Math.Max(btnEvents.Bottom, lstAlerts.Bottom) + 10);
         }
 
         private void btnEvents_Click(object sender, EventArgs e)
         {
+            using (var form = new AuditLogForm(true))
+            {
+                form.ShowDialog(this);
+            }
+            loadAlerts();
+        }
+
+        private void loadAlerts()
+        {
             try
             {
                 var table = new DataTable();
-                using (SqlDataAdapter adapter = new SqlDataAdapter("SELECT EventDate, EventType, Username FROM [SecurityEvents] ORDER BY Id DESC", connectionString))
+                using (SqlDataAdapter adapter = new SqlDataAdapter("SELECT TOP 100 EventDate, Username, Description FROM [AuditLog] WHERE Action IN ('alertLogowania', 'alertHasla') ORDER BY Id DESC", connectionString))
                 {
                     adapter.Fill(table);
                 }
 
-                using (var form = new Form { Text = "Dziennik zdarzeń", Size = new Size(600, 400), StartPosition = FormStartPosition.CenterParent })
+                var alerts = table.Rows.Cast<DataRow>()
+                    .Select(r => $"{(DateTime)r["EventDate"]:yyyy-MM-dd HH:mm:ss} | {r["Username"]} | {r["Description"]}")
+                    .ToArray();
+
+                if (!alerts.SequenceEqual(lstAlerts.Items.Cast<string>()))
                 {
-                    form.Controls.Add(new DataGridView
-                    {
-                        Dock = DockStyle.Fill,
-                        ReadOnly = true,
-                        AllowUserToAddRows = false,
-                        AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
-                        DataSource = table
-                    });
-                    form.ShowDialog(this);
+                    lstAlerts.Items.Clear();
+                    lstAlerts.Items.AddRange(alerts);
                 }
+
+                lblAlerts.ForeColor = alerts.Length > 0 ? Color.Red : Color.Black;
+                lblAlerts.Text = alerts.Length > 0 ? "UWAGA! Alerty bezpieczeństwa: " + alerts.Length : "Brak alertów bezpieczeństwa";
             }
-            catch (Exception ex)
+            catch (SqlException ex)
             {
-                MessageBox.Show("Błąd ładowania dziennika: " + ex.Message, "Błąd", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                lblAlerts.ForeColor = Color.Red;
+                lblAlerts.Text = "Błąd ładowania alertów: " + ex.Message;
             }
+        }
+
+        private void logAdmin(string action, string description, bool success)
+        {
+            auditService.log(auditService.currentUser, action, description, success);
+        }
+
+        private bool isOwnAccount(string username, string operation)
+        {
+            if (!string.Equals(username, auditService.currentUser, StringComparison.OrdinalIgnoreCase)) return false;
+
+            logAdmin("odmowaDostepu", "Odmowa operacji na własnym koncie: " + operation, false);
+            MessageBox.Show("Nie można wykonać tej operacji na własnym koncie.", "Odmowa dostępu", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return true;
+        }
+
+        private string getSettingsText()
+        {
+            return $"polityka={chkPolicyEnabled.Checked}, levenshtein={chkRequireLevenshtein.Checked}, ważność={txtExpiryDays.Text}, bezczynność={txtSessionTimeout.Text}, limit={txtMaxAttempts.Text}";
         }
 
         private void InitInactivityTimer()
@@ -136,6 +192,8 @@ namespace Cybersecure
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
+            inactivityTimer.Dispose();
+            alertTimer.Dispose();
             if (_activityFilter != null)
             {
                 Application.RemoveMessageFilter(_activityFilter);
@@ -236,6 +294,7 @@ namespace Cybersecure
                                 txtExpiryDays.Text = reader.GetInt32(2).ToString();
                                 txtSessionTimeout.Text = reader.GetInt32(3).ToString();
                                 txtMaxAttempts.Text = reader.GetInt32(4).ToString();
+                                savedSettings = getSettingsText();
                             }
                         }
                     }
@@ -280,6 +339,8 @@ namespace Cybersecure
                     }
                 }
 
+                logAdmin("utworzenieUzytkownika", $"Utworzono użytkownika {username} z rolą {cmbRole.Text}", true);
+
                 MessageBox.Show($"Użytkownik utworzony pomyślnie!\n\nHasło jednorazowe (12 znaków, ważne 4h):\n{tempPassword}",
                                 "Sukces", MessageBoxButtons.OK, MessageBoxIcon.Information);
 
@@ -288,6 +349,7 @@ namespace Cybersecure
             }
             catch (Exception ex)
             {
+                logAdmin("utworzenieUzytkownika", $"Błąd tworzenia użytkownika {username}: {ex.Message}", false);
                 MessageBox.Show("Błąd podczas dodawania użytkownika (login może być zajęty): " + ex.Message, "Błąd", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
@@ -330,6 +392,8 @@ namespace Cybersecure
                         }
                     }
 
+                    logAdmin("resetHasla", "Zresetowano hasło użytkownika " + username, true);
+
                     MessageBox.Show($"Hasło zostało zresetowane!\n\nNowe hasło jednorazowe (12 znaków, ważne 4h):\n{tempPassword}",
                                     "Sukces", MessageBoxButtons.OK, MessageBoxIcon.Information);
 
@@ -337,6 +401,7 @@ namespace Cybersecure
                 }
                 catch (Exception ex)
                 {
+                    logAdmin("resetHasla", $"Błąd resetu hasła użytkownika {username}: {ex.Message}", false);
                     MessageBox.Show("Błąd podczas resetowania hasła: " + ex.Message, "Błąd", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
             }
@@ -347,8 +412,12 @@ namespace Cybersecure
             if (dgvUsers.SelectedRows.Count == 0) return;
 
             int userId = Convert.ToInt32(dgvUsers.SelectedRows[0].Cells["Id"].Value);
+            string username = dgvUsers.SelectedRows[0].Cells["Username"].Value.ToString();
             bool currentBlocked = Convert.ToBoolean(dgvUsers.SelectedRows[0].Cells["IsBlocked"].Value);
             bool newBlockedState = !currentBlocked;
+            string action = newBlockedState ? "blokowanieUzytkownika" : "odblokowanieUzytkownika";
+
+            if (newBlockedState && isOwnAccount(username, "blokowanie")) return;
 
             try
             {
@@ -363,10 +432,12 @@ namespace Cybersecure
                         cmd.ExecuteNonQuery();
                     }
                 }
+                logAdmin(action, (newBlockedState ? "Zablokowano" : "Odblokowano") + " użytkownika " + username, true);
                 LoadUsers();
             }
             catch (Exception ex)
             {
+                logAdmin(action, $"Błąd zmiany blokady użytkownika {username}: {ex.Message}", false);
                 MessageBox.Show("Błąd zmiany statusu blokady: " + ex.Message, "Błąd", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
@@ -377,6 +448,8 @@ namespace Cybersecure
 
             int userId = Convert.ToInt32(dgvUsers.SelectedRows[0].Cells["Id"].Value);
             string username = dgvUsers.SelectedRows[0].Cells["Username"].Value.ToString();
+
+            if (isOwnAccount(username, "usuwanie")) return;
 
             var confirm = MessageBox.Show($"Czy na pewno chcesz usunąć użytkownika {username}?", "Potwierdzenie", MessageBoxButtons.YesNo, MessageBoxIcon.Warning);
             if (confirm == DialogResult.Yes)
@@ -393,12 +466,56 @@ namespace Cybersecure
                             cmd.ExecuteNonQuery();
                         }
                     }
+                    logAdmin("usuniecieUzytkownika", "Usunięto użytkownika " + username, true);
                     LoadUsers();
                 }
                 catch (Exception ex)
                 {
+                    logAdmin("usuniecieUzytkownika", $"Błąd usuwania użytkownika {username}: {ex.Message}", false);
                     MessageBox.Show("Błąd usuwania użytkownika: " + ex.Message, "Błąd", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 }
+            }
+        }
+
+        private void btnChangeRole_Click(object sender, EventArgs e)
+        {
+            if (dgvUsers.SelectedRows.Count == 0 || cmbRole.SelectedValue == null) return;
+
+            int userId = Convert.ToInt32(dgvUsers.SelectedRows[0].Cells["Id"].Value);
+            string username = dgvUsers.SelectedRows[0].Cells["Username"].Value.ToString();
+            string oldRole = dgvUsers.SelectedRows[0].Cells["Role"].Value.ToString();
+            string newRole = cmbRole.Text;
+
+            if (oldRole == newRole)
+            {
+                MessageBox.Show("Wybierz z listy ról inną rolę niż obecna.", "Ostrzeżenie", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            if (isOwnAccount(username, "zmiana roli")) return;
+
+            var confirm = MessageBox.Show($"Czy zmienić rolę użytkownika {username} z {oldRole} na {newRole}?", "Potwierdzenie", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+            if (confirm != DialogResult.Yes) return;
+
+            try
+            {
+                using (SqlConnection conn = new SqlConnection(connectionString))
+                {
+                    conn.Open();
+                    using (SqlCommand cmd = new SqlCommand("UPDATE [Users] SET RoleId = @roleId WHERE Id = @id", conn))
+                    {
+                        cmd.Parameters.AddWithValue("@roleId", Convert.ToInt32(cmbRole.SelectedValue));
+                        cmd.Parameters.AddWithValue("@id", userId);
+                        cmd.ExecuteNonQuery();
+                    }
+                }
+                logAdmin("zmianaRoli", $"Zmiana roli użytkownika {username}: {oldRole} -> {newRole}", true);
+                LoadUsers();
+            }
+            catch (Exception ex)
+            {
+                logAdmin("zmianaRoli", $"Błąd zmiany roli użytkownika {username}: {ex.Message}", false);
+                MessageBox.Show("Błąd zmiany roli: " + ex.Message, "Błąd", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 
@@ -406,12 +523,14 @@ namespace Cybersecure
         {
             if (!int.TryParse(txtExpiryDays.Text, out int expiryDays) || !int.TryParse(txtSessionTimeout.Text, out int sessionTimeout))
             {
+                logAdmin("zmianaUstawien", "Niepoprawna ważność hasła lub czas bezczynności", false);
                 MessageBox.Show("Ważność hasła i czas bezczynności muszą być liczbami całkowitymi!", "Błąd", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
 
             if (!int.TryParse(txtMaxAttempts.Text, out int maxAttempts) || maxAttempts < 1)
             {
+                logAdmin("zmianaUstawien", "Niepoprawny limit błędnych logowań", false);
                 MessageBox.Show("Limit błędnych logowań musi być liczbą większą od zera!", "Błąd", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 return;
             }
@@ -442,10 +561,15 @@ namespace Cybersecure
 
                 sessionTimeoutMinutes = sessionTimeout;
 
+                string newSettings = getSettingsText();
+                logAdmin("zmianaUstawien", $"Przed: {savedSettings}; po: {newSettings}", true);
+                savedSettings = newSettings;
+
                 MessageBox.Show("Ustawienia systemowe zostały zapisane pomyślnie!", "Sukces", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception ex)
             {
+                logAdmin("zmianaUstawien", "Błąd zapisu ustawień: " + ex.Message, false);
                 MessageBox.Show("Błąd zapisu ustawień: " + ex.Message, "Błąd", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }

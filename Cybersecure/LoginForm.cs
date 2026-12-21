@@ -140,6 +140,7 @@ namespace Cybersecure
                 if (txtWebsite.Text.Length > 0)
                 {
                     protectionService.logEvent("pulapkaNaBota", username);
+                    auditService.log(username, "pulapkaNaBota", "Wypełnione ukryte pole formularza logowania", false);
                     ShowGenericError();
                     return;
                 }
@@ -160,6 +161,7 @@ namespace Cybersecure
                 if (showLockout(username))
                 {
                     protectionService.logEvent("blokada", username);
+                    auditService.log(username, "logowanieNieudane", "Próba logowania podczas blokady konta", false);
                     resetCaptcha();
                     return;
                 }
@@ -170,6 +172,7 @@ namespace Cybersecure
                 if (!isCaptchaValid)
                 {
                     protectionService.logEvent("captcha", username);
+                    auditService.log(username, "logowanieNieudane", "Błędny lub wygasły kod CAPTCHA", false);
                     protectionService.registerFailure(username);
                     if (!showLockout(username))
                     {
@@ -209,6 +212,8 @@ namespace Cybersecure
 
                                 if (isBlocked)
                                 {
+                                    auditService.log(username, "odmowaDostepu", "Próba logowania na konto zablokowane przez administratora", false);
+
                                     MessageBox.Show("Twoje konto zostało zablokowane. Skontaktuj się z administratorem.",
                                                     "Konto zablokowane",
                                                     MessageBoxButtons.OK,
@@ -221,6 +226,8 @@ namespace Cybersecure
 
                                 if (isFirstLogin && tempExpiry.HasValue && DateTime.Now > tempExpiry.Value)
                                 {
+                                    auditService.log(username, "odmowaDostepu", "Próba logowania wygasłym hasłem jednorazowym", false);
+
                                     MessageBox.Show("Hasło jednorazowe wygasło. Skontaktuj się z administratorem.",
                                                     "Wygasłe hasło", MessageBoxButtons.OK, MessageBoxIcon.Warning);
 
@@ -242,6 +249,8 @@ namespace Cybersecure
 
                                     protectionService.resetFailures(username);
                                     protectionService.logEvent("logowanie", username);
+                                    auditService.currentUser = dbUsername;
+                                    auditService.log(dbUsername, "logowanie", "Zalogowano pomyślnie", true);
 
                                     IsAuthenticated = true;
                                     LoggedInUserId = id;
@@ -255,6 +264,7 @@ namespace Cybersecure
                                 }
                                 else
                                 {
+                                    auditService.log(username, "logowanieNieudane", "Niepoprawne hasło", false);
                                     protectionService.registerFailure(username);
                                     ShowGenericError();
                                     showLockout(username);
@@ -262,6 +272,7 @@ namespace Cybersecure
                             }
                             else
                             {
+                                auditService.log(username, "logowanieNieudane", "Nieistniejący użytkownik", false);
                                 ShowGenericError();
                             }
                         }

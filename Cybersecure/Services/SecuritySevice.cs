@@ -1,12 +1,15 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Data;
 using System.Data.SqlClient;
 using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -103,6 +106,208 @@ namespace Cybersecure.Services
         }
     }
 
+    public static class auditService
+    {
+        private const string connectionString = @"Server=(localdb)\mssqllocaldb;Database=Cybersecure;Trusted_Connection=True;";
+        private static readonly object sync = new object();
+        private static readonly string hashFile = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "auditHashes.txt");
+        private static string ipAddress;
+        public static string currentUser = string.Empty;
+
+        private static string getIpAddress()
+        {
+            if (ipAddress == null)
+            {
+                ipAddress = "127.0.0.1";
+                try
+                {
+                    var address = Dns.GetHostEntry(Dns.GetHostName()).AddressList.FirstOrDefault(a => a.AddressFamily == AddressFamily.InterNetwork);
+                    if (address != null) ipAddress = address.ToString();
+                }
+                catch (SocketException)
+                {
+                }
+            }
+            return ipAddress;
+        }
+
+        public static void log(string username, string action, string description, bool success)
+        {
+            if (string.IsNullOrEmpty(username)) username = "-";
+            if (username.Length > 200) username = username.Substring(0, 200);
+            if (description.Length > 500) description = description.Substring(0, 500);
+
+            lock (sync)
+            {
+                using (SqlConnection conn = new SqlConnection(connectionString))
+                {
+                    conn.Open();
+                    int id;
+                    DateTime day;
+                    string query = @"INSERT INTO [AuditLog] (Username, IpAddress, Action, Description, Result) VALUES (@username, @ip, @action, @description, @result);
+                                     SELECT Id, CONVERT(date, EventDate) FROM [AuditLog] WHERE Id = SCOPE_IDENTITY()";
+
+                    using (SqlCommand cmd = new SqlCommand(query, conn))
+                    {
+                        cmd.Parameters.AddWithValue("@username", username);
+                        cmd.Parameters.AddWithValue("@ip", getIpAddress());
+                        cmd.Parameters.AddWithValue("@action", action);
+                        cmd.Parameters.AddWithValue("@description", description);
+                        cmd.Parameters.AddWithValue("@result", success ? "sukces" : "blad");
+                        using (var reader = cmd.ExecuteReader())
+                        {
+                            reader.Read();
+                            id = reader.GetInt32(0);
+                            day = reader.GetDateTime(1);
+                        }
+                    }
+
+                    updateHash(conn, day, id);
+                }
+
+                checkAlerts(username, action, success);
+            }
+        }
+
+        private static SortedDictionary<string, string> readHashes()
+        {
+            var result = new SortedDictionary<string, string>();
+            if (File.Exists(hashFile))
+            {
+                foreach (string line in File.ReadAllLines(hashFile))
+                {
+                    var parts = line.Split(';');
+                    if (parts.Length == 2) result[parts[0]] = parts[1];
+                }
+            }
+            return result;
+        }
+
+        private static string computeHash(SqlConnection conn, DateTime day, int excludeId)
+        {
+            var text = new StringBuilder();
+            string query = "SELECT Id, EventDate, Username, IpAddress, Action, Description, Result FROM [AuditLog] WHERE CONVERT(date, EventDate) = @day AND Id <> @exclude ORDER BY Id";
+
+            using (SqlCommand cmd = new SqlCommand(query, conn))
+            {
+                cmd.Parameters.Add("@day", SqlDbType.Date).Value = day.Date;
+                cmd.Parameters.AddWithValue("@exclude", excludeId);
+                using (var reader = cmd.ExecuteReader())
+                {
+                    while (reader.Read())
+                    {
+                        text.Append(reader.GetInt32(0)).Append('|').Append(reader.GetDateTime(1).ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture));
+                        for (int i = 2; i < 7; i++)
+                        {
+                            text.Append('|').Append(reader.GetString(i));
+                        }
+                        text.Append('\n');
+                    }
+                }
+            }
+
+            using (var sha = SHA256.Create())
+            {
+                return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(text.ToString()))).Replace("-", "");
+            }
+        }
+
+        private static void updateHash(SqlConnection conn, DateTime day, int newId)
+        {
+            var hashes = readHashes();
+            string key = day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+            if (hashes.ContainsKey(key) && hashes[key] != computeHash(conn, day, newId)) return;
+
+            hashes[key] = computeHash(conn, day, 0);
+            File.WriteAllLines(hashFile, hashes.Select(h => h.Key + ";" + h.Value));
+        }
+
+        public static List<string> verify()
+        {
+            var problems = new List<string>();
+
+            lock (sync)
+            {
+                using (SqlConnection conn = new SqlConnection(connectionString))
+                {
+                    conn.Open();
+                    var hashes = readHashes();
+                    var days = new SortedSet<string>(hashes.Keys);
+
+                    using (SqlCommand cmd = new SqlCommand("SELECT DISTINCT CONVERT(varchar(10), EventDate, 23) FROM [AuditLog]", conn))
+                    {
+                        using (var reader = cmd.ExecuteReader())
+                        {
+                            while (reader.Read())
+                            {
+                                days.Add(reader.GetString(0));
+                            }
+                        }
+                    }
+
+                    foreach (string key in days)
+                    {
+                        if (!DateTime.TryParseExact(key, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out DateTime day))
+                        {
+                            problems.Add(key + ": nieprawidłowy wpis w pliku skrótów");
+                        }
+                        else if (!hashes.ContainsKey(key))
+                        {
+                            problems.Add(key + ": brak zapisanego skrótu dla dnia");
+                        }
+                        else if (hashes[key] != computeHash(conn, day, 0))
+                        {
+                            problems.Add(key + ": wpisy z tego dnia zostały zmienione lub usunięte");
+                        }
+                    }
+                }
+            }
+
+            return problems;
+        }
+
+        private static int count(string query, string username, string action, int minutes)
+        {
+            using (SqlConnection conn = new SqlConnection(connectionString))
+            {
+                conn.Open();
+                using (SqlCommand cmd = new SqlCommand(query, conn))
+                {
+                    cmd.Parameters.AddWithValue("@username", username);
+                    cmd.Parameters.AddWithValue("@action", action);
+                    cmd.Parameters.AddWithValue("@minutes", minutes);
+                    return Convert.ToInt32(cmd.ExecuteScalar());
+                }
+            }
+        }
+
+        private static void checkAlerts(string username, string action, bool success)
+        {
+            if (success) return;
+
+            if (action == "logowanieNieudane")
+            {
+                raiseAlert(username, "alertLogowania", action, 5, 5, "Wykryto co najmniej 5 nieudanych logowań na konto w ciągu 5 minut");
+            }
+            else if (action == "zmianaHasla")
+            {
+                raiseAlert(username, "alertHasla", action, 3, 10, "Wykryto co najmniej 3 nieudane zmiany hasła w ciągu 10 minut");
+            }
+        }
+
+        private static void raiseAlert(string username, string alertAction, string sourceAction, int limit, int minutes, string description)
+        {
+            int failures = count("SELECT COUNT(*) FROM [AuditLog] WHERE Username = @username AND Action = @action AND Result = 'blad' AND EventDate >= DATEADD(minute, -@minutes, GETDATE())", username, sourceAction, minutes);
+            int alerts = count("SELECT COUNT(*) FROM [AuditLog] WHERE Username = @username AND Action = @action AND EventDate >= DATEADD(minute, -@minutes, GETDATE())", username, alertAction, minutes);
+
+            if (failures >= limit && alerts == 0)
+            {
+                log(username, alertAction, description, true);
+            }
+        }
+    }
+
     public static class protectionService
     {
         public const string honeyUsername = "admin_backup";
@@ -119,14 +324,23 @@ namespace Cybersecure.Services
             execute("IF COL_LENGTH('Users', 'FailedAttempts') IS NULL ALTER TABLE [Users] ADD FailedAttempts INT NOT NULL DEFAULT 0");
             execute("IF COL_LENGTH('Users', 'LockoutEnd') IS NULL ALTER TABLE [Users] ADD LockoutEnd DATETIME NULL");
             execute("IF OBJECT_ID('SecurityEvents') IS NULL CREATE TABLE [SecurityEvents] (Id INT IDENTITY PRIMARY KEY, EventDate DATETIME NOT NULL DEFAULT GETDATE(), EventType NVARCHAR(50) NOT NULL, Username NVARCHAR(200) NULL)");
+            execute("IF OBJECT_ID('AuditLog') IS NULL CREATE TABLE [AuditLog] (Id INT IDENTITY PRIMARY KEY, EventDate DATETIME NOT NULL DEFAULT GETDATE(), Username NVARCHAR(200) NOT NULL, IpAddress NVARCHAR(50) NOT NULL, Action NVARCHAR(50) NOT NULL, Description NVARCHAR(500) NOT NULL, Result NVARCHAR(10) NOT NULL)");
 
             var (hash, salt) = SecurityService.HashPassword(Guid.NewGuid().ToString());
             execute(@"IF NOT EXISTS (SELECT 1 FROM [Users] WHERE Username = @username)
                       INSERT INTO [Users] (Username, PasswordHash, Salt, RoleId, IsBlocked, IsFirstLogin, PasswordChangedDate, PasswordNeverExpires)
-                      SELECT TOP 1 @username, @hash, @salt, Id, 0, 0, GETDATE(), 1 FROM [Roles] WHERE Permissions NOT LIKE '%admin%'",
+                      SELECT TOP 1 @username, @hash, @salt, Id, 0, 0, GETDATE(), 1 FROM [Roles] WHERE Permissions NOT LIKE '%admin%' AND Permissions NOT LIKE '%audit%'",
                     new SqlParameter("@username", honeyUsername),
                     new SqlParameter("@hash", hash),
                     new SqlParameter("@salt", salt));
+
+            try
+            {
+                execute("IF NOT EXISTS (SELECT 1 FROM [Roles] WHERE RoleName = N'Audytor') INSERT INTO [Roles] (RoleName, Permissions) VALUES (N'Audytor', N'audit')");
+            }
+            catch (SqlException)
+            {
+            }
 
             createBaitFile();
         }
@@ -193,6 +407,7 @@ namespace Cybersecure.Services
             if (getLockoutSeconds(username) > 0)
             {
                 logEvent("blokada", username);
+                auditService.log(username, "blokadaKonta", "Konto zablokowane na 15 minut po przekroczeniu limitu nieudanych logowań", true);
             }
         }
 
@@ -205,6 +420,7 @@ namespace Cybersecure.Services
         public static void triggerHoneyAlert(string username)
         {
             logEvent("kontoPulapka", username);
+            auditService.log(username, "kontoPulapka", "Próba logowania na konto-pułapkę", false);
 
             Task.Run(async () =>
             {
